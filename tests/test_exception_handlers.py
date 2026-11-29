@@ -147,6 +147,48 @@ def test_unhandled_http_exception_returns_500_and_logs_traceback(
     assert "ValueError: broken greeting" in rendered
 
 
+def test_custom_500_handler_is_not_shadowed_by_default_exception_logging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """自定义 500 handler 应优先于默认日志兜底，不被 Exception 类型匹配截获。"""
+    package = "custom_500_handler_app"
+    _write_package(
+        tmp_path,
+        package,
+        {
+            "__init__.py": '"""自定义 500 响应示例。"""\n',
+            "routes.py": (
+                "from litestar import Controller, get\n"
+                "from litestar.exceptions import HTTPException\n"
+                "from lilywhite import controller\n"
+                '@controller("/errors")\n'
+                "class Custom500Controller(Controller):\n"
+                '    @get("/custom")\n'
+                "    async def custom(self) -> None:\n"
+                '        raise HTTPException(status_code=500, detail="custom failure")\n'
+            ),
+        },
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def custom_500(request: Request, error: Exception) -> Response[object]:
+        return Response({"code": "custom_500"}, status_code=500)
+
+    application = LilyWhiteApplication(
+        AppProperties(),
+        business_package=package,
+        controller_packages=(),
+        exception_handlers={500: custom_500},
+    ).create_app()
+
+    with TestClient(application) as client:
+        response = client.get("/errors/custom")
+
+    assert response.status_code == 500
+    assert response.json() == {"code": "custom_500"}
+
+
 def test_function_handler_requires_request_annotation() -> None:
     """第一个参数名可以自定义，但必须注解为 Request。"""
     with pytest.raises(TypeError, match="必须注解为 Request"):

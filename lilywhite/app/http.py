@@ -117,7 +117,7 @@ def create_http_app(
                 *discover_websocket_controllers(runtime.business_package),
             )
         )
-    handlers: dict[int | type[Exception], ExceptionHandler[Exception]] = {Exception: _log_unhandled_exception}
+    handlers: dict[int | type[Exception], ExceptionHandler[Exception]] = {500: _log_unhandled_exception}
     handlers.update(_registered_exception_handlers(runtime))
     handlers.update(exception_handlers or {})
     return Litestar(
