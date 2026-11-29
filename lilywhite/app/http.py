@@ -5,9 +5,10 @@ from contextlib import AbstractAsyncContextManager
 from inspect import Parameter, signature
 from typing import cast, get_type_hints
 
-from litestar import Litestar
+from litestar import Litestar, Request, Response
 from litestar.app import DEFAULT_OPENAPI_CONFIG
 from litestar.config.cors import CORSConfig
+from litestar.datastructures import State
 from litestar.middleware import DefineMiddleware
 from litestar.openapi.config import OpenAPIConfig
 from litestar.types import ASGIApp, ExceptionHandler
@@ -15,10 +16,22 @@ from litestar.types import ASGIApp, ExceptionHandler
 from ..decorators.exception_handler import registered_exception_handlers
 from ..decorators.middleware import registered_middlewares
 from ..http.middleware.metrics import RequestMetricsHooks, RequestMetricsMiddleware
+from ..logger import LoggerManager
 from .DI.container import DependencyContainer
 from .DI.discovery import discover_business_controllers, discover_controllers, discover_websocket_controllers
 from .DI.scope import RequestScopeMiddleware
 from .runtime import ApplicationRuntime
+
+log = LoggerManager.get_logger("HTTP")
+
+
+def _log_unhandled_exception(request: Request[object, object, State], exc: Exception) -> Response[object]:
+    """为未捕获业务异常补上堆栈日志，避免 500 只有状态码没有原因。"""
+    log.opt(exception=(type(exc), exc, exc.__traceback__)).error(
+        "unhandled http exception method={} path={}", request.method, request.url.path
+    )
+    return Response({"status_code": 500, "detail": "Internal Server Error"}, status_code=500)
+
 
 type ApplicationLifespan = Callable[[Litestar], AbstractAsyncContextManager[None]]
 
@@ -104,7 +117,7 @@ def create_http_app(
                 *discover_websocket_controllers(runtime.business_package),
             )
         )
-    handlers: dict[int | type[Exception], ExceptionHandler[Exception]] = {}
+    handlers: dict[int | type[Exception], ExceptionHandler[Exception]] = {Exception: _log_unhandled_exception}
     handlers.update(_registered_exception_handlers(runtime))
     handlers.update(exception_handlers or {})
     return Litestar(

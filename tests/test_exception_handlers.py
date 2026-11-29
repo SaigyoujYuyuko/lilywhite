@@ -9,6 +9,7 @@ from litestar.testing import TestClient
 from lilywhite import LilyWhiteApplication, exception_handler
 from lilywhite.config import AppProperties
 from lilywhite.http.result import not_found
+from lilywhite.logger import logger
 
 
 class ExpectedError(Exception):
@@ -100,6 +101,50 @@ def test_function_and_di_class_handlers_map_real_http_exceptions(
     assert missing.json() == {"code": "missing", "message": "Lily is not here"}
     assert invalid.status_code == 400
     assert invalid.json() == {"code": "invalid", "message": "DI: bad greeting"}
+
+
+def test_unhandled_http_exception_returns_500_and_logs_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未处理业务异常应保留 500 响应，同时输出完整堆栈而非只有状态码。"""
+    package = "unhandled_exception_logging_app"
+    _write_package(
+        tmp_path,
+        package,
+        {
+            "__init__.py": '"""未处理异常日志示例。"""\n',
+            "routes.py": (
+                "from litestar import Controller, get\n"
+                "from lilywhite import controller\n"
+                '@controller("/errors")\n'
+                "class UnhandledErrorController(Controller):\n"
+                '    @get("/unhandled")\n'
+                "    async def unhandled(self) -> None:\n"
+                '        raise ValueError("broken greeting")\n'
+            ),
+        },
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    application = LilyWhiteApplication(
+        AppProperties(),
+        business_package=package,
+        controller_packages=(),
+    ).create_app()
+    logs: list[str] = []
+    sink_id = logger.add(logs.append, level="ERROR", backtrace=True, diagnose=False)
+    try:
+        with TestClient(application) as client:
+            response = client.get("/errors/unhandled")
+    finally:
+        logger.remove(sink_id)
+
+    assert response.status_code == 500
+    assert response.json() == {"status_code": 500, "detail": "Internal Server Error"}
+    rendered = "".join(logs)
+    assert "unhandled http exception method=GET path=/errors/unhandled" in rendered
+    assert "Traceback (most recent call last)" in rendered
+    assert "ValueError: broken greeting" in rendered
 
 
 def test_function_handler_requires_request_annotation() -> None:
